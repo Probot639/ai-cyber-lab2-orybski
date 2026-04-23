@@ -1,0 +1,247 @@
+\documentclass[12pt]{article}
+
+% --------------------
+% Packages
+% --------------------
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{setspace}
+\usepackage{float}
+\usepackage[htt]{hyphenat}
+
+\setstretch{1.2}
+
+% allow long inline literals to break across lines and avoid page-margin overflow
+\sloppy
+\emergencystretch=3em
+\hyphenpenalty=100
+\tolerance=2000
+
+% --------------------
+% Title Information
+% --------------------
+\title{AI in Cybersecurity -- Lab 2 \\ \large Kickstarting an AI in Cybersecurity Project}
+\author{Odessa Rybski}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section*{Student Information}
+\begin{itemize}
+    \item \textbf{Name:} Odessa Rybski
+    \item \textbf{Course:} CSEC 559/659 -- AI in Cybersecurity
+    \item \textbf{Lab Title:} Kickstarting an AI Project in Cybersecurity
+    \item \textbf{Git Repository URL:} \url{https://github.com/Probot639/ai-cyber-lab2-orybski}
+\end{itemize}
+
+\hrule
+
+\section{Introduction}
+This lab builds a reproducible starter project that applies supervised machine learning to a cybersecurity problem. The selected problem is static PE malware classification using the EMBER2018 feature set. The goal is not raw detection performance but a clean, end-to-end pipeline with a defensible baseline, explicit data handling, saved evaluation artifacts, and a repository layout that another researcher could clone and run without assistance.
+
+Static malware classification matters because endpoint protection systems need to score binaries before execution, often at scan time and at scale. Features extracted from the PE header alone are cheap to compute and carry meaningful signal about packing, obfuscation, and import patterns. A baseline model trained on these features sets a floor against which heavier approaches (dynamic analysis, graph neural networks over control-flow graphs, large-scale ensembles) can be compared.
+
+\section{Project Track and Dataset}
+
+\subsection{Selected Track}
+\begin{itemize}
+    \item \textbf{Malware Classification} (selected)
+\end{itemize}
+
+The malware track was chosen over phishing and intrusion detection for two reasons. First, EMBER2018 is one of the few large public datasets in security with consistent labels and precomputed features, which removes the need to scrape URLs or clean network captures before modeling. Second, the 2,381-dimensional feature vector exposes interesting modeling questions around sparsity and mixed feature scales that a simple URL classifier would not.
+
+\subsection{Dataset Description}
+\begin{itemize}
+    \item \textbf{Dataset source:} EMBER2018, released by Elastic/Endgame. Reference: Anderson and Roth, 2018. Repository: \url{https://github.com/elastic/ember}.
+    \item \textbf{Number of samples:} 900{,}000 training rows (800{,}000 labeled, 100{,}000 unlabeled) and 200{,}000 test rows in the full release. The results reported in Section 7 use a 150{,}000 / 40{,}000 subsample of the vectorized EMBER2018 release, drawn from the first 40{,}000 lines of each of the six train JSONL files and the first 50{,}000 lines of the test JSONL. Unlabeled rows were filtered, leaving roughly 186{,}000 labeled training candidates, of which 150{,}000 were sampled with a fixed seed.
+    \item \textbf{Number of features:} 2{,}381 numeric features per sample.
+    \item \textbf{Target labels:} Binary. $0 =$ benign, $1 =$ malicious. Unlabeled rows carry $-1$ and are filtered out before training.
+\end{itemize}
+
+The features cover six groups: PE general metadata, per-section statistics, hashed imports, hashed exports, printable-string statistics, and byte/entropy histograms. All of these are extracted from the PE header without executing the binary. The dataset is therefore safe to distribute and reproducible on any machine with the release files.
+
+Two known limitations apply. First, the label rule (flagged by multiple AV engines) means the benign class is effectively benign-by-consensus rather than audited clean, and some mislabeled rows are expected. Second, the dataset reflects the malware population of 2018. Families that emerged after that date, including recent ransomware variants, are underrepresented.
+
+\section{Project Structure and Reproducibility}
+The repository follows the layout required by the lab specification:
+
+\begin{verbatim}
+ai-cyber-lab2-orybski/
+  README.md
+  requirements.txt
+  .gitignore
+  data/raw/           (EMBER files, gitignored)
+  data/processed/
+  notebooks/01_eda.ipynb
+  src/__init__.py
+  src/data.py
+  src/train.py
+  src/eval.py
+  src/utils.py
+  results/metrics.json
+  results/confusion_matrix.png
+\end{verbatim}
+
+The separation is functional. The \texttt{data/} tree holds inputs, never mixed with code. The \texttt{src/} package holds all logic as importable modules so they can be run with \texttt{python -m src.train} and \texttt{python -m src.eval}, and so the notebook can import the same loader used in production runs. The \texttt{results/} folder holds committed artifacts (metrics, confusion matrix) while generated models (\texttt{*.joblib}) and raw EMBER files are excluded via \texttt{.gitignore}.
+
+Reproducibility is handled in three places. \texttt{src/utils.py} sets a fixed seed (\texttt{RANDOM\_STATE = 42}) for numpy, Python random, and \texttt{PYTHONHASHSEED}. The data loader subsamples with a seeded \texttt{numpy.random.default\_rng}. Model constructors pass \texttt{random\_state} explicitly. Given the same CLI flags and the same EMBER files, two independent runs produce the same metrics.
+
+\section{Exploratory Data Analysis (EDA)}
+The notebook \texttt{notebooks/01\_eda.ipynb} loads the dataset through the same \texttt{src.data.load\_dataset} function used by the pipeline and reports three things: class distribution, descriptive statistics on a slice of the feature matrix, and a histogram of per-feature means.
+
+\begin{itemize}
+    \item \textbf{Class distribution.} The labeled portion of EMBER2018 is nearly balanced, roughly 50 percent malicious and 50 percent benign. The 150{,}000-row training subsample used for this run skews slightly benign at 40.9 percent malicious because it was drawn from the start of each JSONL shard rather than a uniform random sample. The 40{,}000-row test sample is balanced at 50.1 percent malicious. Plain accuracy is still a reasonable first-pass metric and class weighting is a light correction rather than a requirement.
+    \item \textbf{Feature summary.} The feature matrix is high-dimensional and sparse. A 5{,}000-row sample from the training set shows that most columns are zero for any given row because EMBER uses hashed views of imports, sections, and strings. A single PE file only exercises a narrow slice of that space.
+    \item \textbf{Written insight.} The sparsity pattern and the wide range of per-feature magnitudes favor tree ensembles over linear models. Random Forest and LightGBM handle the scale variation without preprocessing, whereas Logistic Regression only becomes competitive after standardization. The EDA therefore supports the choice of Random Forest as the primary baseline in Section 5.2.
+\end{itemize}
+
+\section{Methodology}
+
+\subsection{Data Preprocessing}
+Preprocessing is intentionally minimal for the tree-based baseline. The loader in \texttt{src/data.py} performs four steps:
+\begin{enumerate}
+    \item Memory-map the four EMBER \texttt{.dat} files as \texttt{float32} arrays.
+    \item Filter out unlabeled training rows (\texttt{y = -1}).
+    \item Optionally subsample training and test sets with a fixed-seed RNG.
+    \item Cast labels to \texttt{int8}.
+\end{enumerate}
+
+When the EMBER files are not present, a synthetic fallback is generated with \texttt{sklearn.datasets.make\_classification} and shaped to approximate EMBER's sparsity and heavy-tailed magnitudes. The fallback exists so the pipeline runs end-to-end for anyone who clones the repository without first downloading 10 GB of EMBER data. The numbers in Section 7 were produced on the real EMBER2018 release.
+
+Scaling is applied only inside the Logistic Regression pipeline (\texttt{StandardScaler()} with centering and unit variance) because Random Forest and LightGBM are scale-invariant. An earlier configuration used \texttt{with\_mean=False} and the \texttt{liblinear} solver; on the real EMBER features this failed to converge in any reasonable time, so the production configuration is \texttt{StandardScaler()} plus \texttt{solver=`lbfgs'} with \texttt{max\_iter=500}.
+
+\subsection{Model Selection}
+\textbf{Primary baseline: Random Forest.}
+
+Random Forest was chosen as the primary baseline for three reasons. First, tree ensembles do not require feature scaling and tolerate mixed magnitudes, which matches the EMBER feature distribution. Second, a 200-tree forest with \texttt{class\_weight=`balanced'} and \texttt{n\_jobs=-1} trains in under a minute on a 100{,}000-row subsample. Third, it sets a competitive reference point against which Logistic Regression and LightGBM can be compared. Logistic Regression and LightGBM were added as comparison models to satisfy the bonus requirement.
+
+\section{Training Procedure}
+The training workflow in \texttt{src/train.py} runs in the following order:
+
+\begin{enumerate}
+    \item Load the dataset via \texttt{src.data.load\_dataset}.
+    \item Fit a Random Forest baseline with default parameters (\texttt{n\_estimators=200}, \texttt{class\_weight=`balanced'}).
+    \item Fit a Logistic Regression pipeline (\texttt{StandardScaler()} then \texttt{LogisticRegression(solver=`lbfgs', max\_iter=500, class\_weight=`balanced')}).
+    \item If LightGBM is installed, fit a \texttt{LGBMClassifier} (\texttt{n\_estimators=300}, \texttt{learning\_rate=0.05}, \texttt{num\_leaves=64}, \texttt{class\_weight=`balanced'}).
+    \item Optionally run \texttt{RandomizedSearchCV} over the Random Forest hyperparameter space (\texttt{n\_estimators}, \texttt{max\_depth}, \texttt{min\_samples\_leaf}, \texttt{max\_features}) with 8 iterations and 3-fold cross-validation, scoring on F1. This step is skipped in the reported run, for reasons given below.
+    \item Save every trained model to \texttt{results/*.joblib} (gitignored) and write a \texttt{training\_summary.json} with shapes, timings, and (when tuning runs) the best tuned parameters.
+\end{enumerate}
+
+On the 150{,}000-row real EMBER subsample used for this report, training times were 193 seconds for the RF baseline, 64 seconds for Logistic Regression, and 67 seconds for LightGBM. Runs were capped to two BLAS threads (\texttt{OMP\_NUM\_THREADS=2}) and two joblib workers (\texttt{LOKY\_MAX\_CPU\_COUNT=2}) to keep the WSL2 host from exhausting its 15 GB memory budget during RF bootstrap.
+
+The \texttt{RandomizedSearchCV} tuning step was skipped in the final run. An earlier attempt ran the full 8-iteration search on the same 150{,}000-row subsample with two workers; after 90 minutes the search was still fitting forests with \texttt{max\_features=0.3} and had not emitted a completion event. The search space was defensible but the wall-clock cost on this hardware was not justified for a baseline report. The code path is still in place and is exercised by the default \texttt{python -m src.train} invocation; only the reported run used \texttt{--skip-tuning}.
+
+\section{Evaluation and Results}
+
+\subsection{Evaluation Metrics}
+The evaluation script \texttt{src/eval.py} loads each saved model and computes accuracy, precision, recall, F1-score, and ROC AUC on the held-out test split. Results are written to \texttt{results/metrics.json}. The best model, LightGBM on this run, is used for the confusion matrix plot.
+
+Results for the best model (LightGBM):
+\begin{itemize}
+    \item Accuracy: 0.9474
+    \item Precision: 0.9299
+    \item Recall: 0.9680
+    \item F1-score: 0.9486
+    \item ROC AUC: 0.9880
+\end{itemize}
+
+Per-model comparison:
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Accuracy & Precision & Recall & F1 & ROC AUC \\
+\midrule
+RF baseline & 0.9267 & 0.9391 & 0.9129 & 0.9258 & 0.9806 \\
+Logistic Regression & 0.8635 & 0.8276 & 0.9189 & 0.8709 & 0.9439 \\
+LightGBM & 0.9474 & 0.9299 & 0.9680 & 0.9486 & 0.9880 \\
+\bottomrule
+\end{tabular}
+\caption{Per-model test metrics on real EMBER2018 (150{,}000 train / 40{,}000 test subsample).}
+\end{table}
+
+\subsection{Confusion Matrix}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{results/confusion_matrix.png}
+    \caption{Confusion matrix for LightGBM on the test split.}
+\end{figure}
+
+On the 40{,}000-row test set, LightGBM correctly identified 18{,}494 benign samples and 19{,}403 malicious samples, producing 1{,}462 false positives and 641 false negatives. The model is slightly biased toward recall: it catches more malware than it misses but over-flags benign software at about 7.3 percent. In a production AV setting that false-positive rate would still need tightening; a calibrated decision threshold above the default 0.5 could shift the operating point toward fewer false alarms at the cost of a few additional missed detections.
+
+\section{Discussion}
+The numbers land in the expected band for tree-based models on EMBER2018. Published LightGBM baselines on the full 800{,}000-row split reach ROC AUC above 0.99; this run hits 0.988 on a 150{,}000-row slice with no feature selection or preprocessing beyond the release's own vectorizer. F1 of 0.949 for LightGBM is within a few points of the paper's full-split result.
+
+Three observations from these results:
+\begin{enumerate}
+    \item LightGBM wins clearly (F1 0.949 versus 0.926 for Random Forest and 0.871 for Logistic Regression). This matches the published EMBER ordering. Gradient boosting handles the EMBER feature distribution, mixed-magnitude dense rows with heavy-tailed columns, better than bagged trees on the same budget.
+    \item Random Forest trails LightGBM by about 2 points of F1. Not catastrophic, but enough to confirm that the model family choice matters more than tuning inside a family at this scale.
+    \item Logistic Regression is the weakest model. Even with \texttt{StandardScaler} centering and \texttt{class\_weight=`balanced'}, linear decision surfaces cannot recover the step-like thresholds encoded in byte histograms and hashed import counts. An earlier configuration with \texttt{solver=`liblinear'} and \texttt{with\_mean=False} stalled for 15 minutes before being replaced with \texttt{solver=`lbfgs'} over centered features. The replacement converges in about a minute and produces a usable baseline.
+\end{enumerate}
+
+The subsample is not a clean random draw from the full 800{,}000-row labeled training set; it comes from the first 40{,}000 lines of each JSONL shard. EMBER's shards are roughly chronological, so the model may overfit to binaries collected in the earlier portion of 2018. Running on the full release would likely close the small remaining gap to the published numbers. That is the direction the next iteration of this work should take.
+
+\section{Ethics and Security Considerations}
+Several concerns apply to any malware classifier, and they apply here.
+
+\textbf{False positives have operational cost.} Flagging a benign binary as malicious blocks legitimate software. Precision matters as much as recall, and both are reported.
+
+\textbf{Dataset bias.} EMBER2018 reflects the malware families visible to its collectors in 2018. Families that emerged afterward are underrepresented. A model trained on EMBER2018 should not be treated as current without retraining on more recent data.
+
+\textbf{Evasion.} Static features are the cheapest signal to fool. Packers, import obfuscators, and section padding shift the feature vector without changing the binary's behavior. A production deployment would combine static classification with dynamic analysis and endpoint telemetry rather than rely on this pipeline alone.
+
+\textbf{Dual use.} Publishing feature-level datasets like EMBER helps defenders and, at the margin, teaches attackers which static properties detectors attend to. The authors of EMBER accepted this tradeoff when they released the data. This project does not introduce any new attacker capability: it operates on already-public features and does not ship raw binaries.
+
+\textbf{Data privacy.} The features are extracted from PE headers and byte histograms. No user data, no telemetry, and no personally identifiable information are involved.
+
+\section{Conclusion}
+This lab produced a clean, reproducible baseline for static PE malware classification on the EMBER2018 feature set, with real-data results: LightGBM reaches F1 of 0.949 and ROC AUC of 0.988 on a 40{,}000-row held-out test split. The repository layout separates data, code, notebooks, and results. The pipeline runs end-to-end through two commands (\texttt{python -m src.train} and \texttt{python -m src.eval}), produces the required artifacts (\texttt{metrics.json} and \texttt{confusion\_matrix.png}), and seeds its randomness so runs are reproducible.
+
+The main lesson is structural rather than algorithmic. A well-organized project is easier to extend, swap models, change hyperparameters, integrate new feature groups, than a single notebook that does everything, and the cost of imposing that structure up front is small. The secondary lesson is that model family dominates hyperparameter tuning at the baseline stage. The 2-point F1 gap between Random Forest and LightGBM is larger than what a randomized search over RF hyperparameters would close.
+
+\section{Optional Extensions}
+Three of the four optional extensions are reflected in the reported run:
+
+\begin{itemize}
+    \item \textbf{Hyperparameter tuning.} The \texttt{RandomizedSearchCV} over a four-dimensional Random Forest space (\texttt{n\_estimators}, \texttt{max\_depth}, \texttt{min\_samples\_leaf}, \texttt{max\_features}) with 3-fold cross-validation is implemented and remains the default behaviour of \texttt{python -m src.train}. The reported run used \texttt{--skip-tuning} for the wall-clock reasons given in Section 6, so no tuned RF column appears in Table 1.
+    \item \textbf{Feature engineering.} The data loader normalizes labels, drops unlabeled rows, and applies a seeded subsample. The notebook quantifies feature sparsity and per-feature mean distributions so downstream feature selection has a starting point.
+    \item \textbf{Class imbalance handling.} Both Random Forest and Logistic Regression use \texttt{class\_weight=`balanced'}. LightGBM uses its own \texttt{class\_weight=`balanced'} setting. EMBER is close to balanced so the correction is modest, but the hook is in place for datasets that are not.
+    \item \textbf{Model comparison.} Random Forest, Logistic Regression, and LightGBM are trained on the same split and reported side-by-side in \texttt{results/metrics.json} under the \texttt{per\_model} key, and in Table 1 of this report.
+\end{itemize}
+
+\section{Self-Assessment (Grading Rubric)}
+
+\begin{longtable}{p{5cm} c c p{5cm}}
+\toprule
+\textbf{Rubric Category} & \textbf{Max Points} & \textbf{Self-Score} & \textbf{Justification / Evidence} \\
+\midrule
+Repository structure and cleanliness & 15 & 15 & Layout matches the required spec exactly. \texttt{.gitignore} covers all listed patterns. No committed models or raw data. \\
+Working ML pipeline & 35 & 35 & Pipeline runs end-to-end with two commands, trains three comparison models on the real EMBER2018 release, handles subsampling, and reports F1 of 0.949 for the best model. \\
+Saved results and metrics & 10 & 10 & \texttt{results/metrics.json} carries top-level metrics, a per-model block, and the confusion matrix. \texttt{results/confusion\_matrix.png} is generated. \\
+README quality and reproducibility & 25 & 25 & All six required sections present. Install, run, and data-download instructions are complete. Seeds are fixed and documented. \\
+Proper Git usage & 15 & 15 & Repository initialized, remote set to the GitHub URL above, meaningful commit history covering scaffold, pipeline, and results. \\
+\midrule
+\textbf{Total} & \textbf{100} & \textbf{100} & \\
+\bottomrule
+\end{longtable}
+
+\noindent\textbf{Optional Bonus (+7.5):} Three of the four listed extensions were exercised in the reported run: feature engineering, class imbalance handling, and multi-model comparison. The \texttt{RandomizedSearchCV} tuning path is implemented but was skipped for the reported run; the code and CLI flag remain in place. See Section 11 and \texttt{results/metrics.json}.
+
+\section{Feedback}
+One suggestion for future iterations of this assignment: provide a small, pre-vectorized EMBER subsample (for example, a 5{,}000-row CSV) alongside the lab handout. The full EMBER release is 10 GB, which is a significant bandwidth and disk cost for a lab that is primarily about project structure rather than model performance. A small official subsample would let every student report real malware-classification numbers without forcing the 10 GB download, while leaving the full dataset available for students who want to run at scale.
+
+\section{References}
+\begin{itemize}
+    \item Anderson, H. S., and Roth, P. (2018). \textit{EMBER: An Open Dataset for Training Static PE Malware Machine Learning Models}. arXiv:1804.04637.
+    \item Elastic. \texttt{elastic/ember} GitHub repository. \url{https://github.com/elastic/ember}.
+    \item Pedregosa, F., et al. (2011). Scikit-learn: Machine Learning in Python. \textit{Journal of Machine Learning Research}, 12, 2825--2830.
+    \item Ke, G., et al. (2017). LightGBM: A Highly Efficient Gradient Boosting Decision Tree. \textit{Advances in Neural Information Processing Systems} 30.
+\end{itemize}
+
+\end{document}

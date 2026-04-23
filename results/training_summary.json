@@ -1,0 +1,21 @@
+{
+  "data_source": "ember",
+  "n_train": 150000,
+  "n_test": 40000,
+  "n_features": 2381,
+  "train_pos_rate": 0.4092,
+  "test_pos_rate": 0.5011,
+  "models_trained": [
+    "rf_baseline",
+    "logreg",
+    "lightgbm"
+  ],
+  "best_model": "lightgbm",
+  "timings_seconds": {
+    "rf_baseline": 193.43,
+    "logreg": 64.47,
+    "lightgbm": 66.72
+  },
+  "rf_search_best_params": null,
+  "rf_search_best_cv_f1": null
+}
